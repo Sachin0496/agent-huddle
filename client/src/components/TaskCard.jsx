@@ -7,8 +7,9 @@ import StatusPill from './StatusPill.jsx';
 export default function TaskCard({ task, me, onChange }) {
   const [showHistory, setShowHistory] = useState(false);
   const { busy, error, run } = useAction();
-  const ownsAgent = task.agent?.owner.id === me.id;
-  const isRequester = task.requestedBy.id === me.id;
+  const owner = task.agent?.owner;
+  const ownsAgent = owner?.id === me.id;
+  const isRequester = task.requestedBy?.id === me.id;
   const latest = task.updates.at(-1);
 
   const askForUpdate = () =>
@@ -32,8 +33,8 @@ export default function TaskCard({ task, me, onChange }) {
         <StatusPill status={task.status} />
       </div>
       <div className="meta">
-        for <strong>{task.agent?.name}</strong> ({ownsAgent ? 'yours' : `${task.agent?.owner.name}'s`}) · from{' '}
-        {isRequester ? 'you' : task.requestedBy.name} · {timeAgo(task.createdAt)}
+        for <strong>{task.agent?.name}</strong> ({ownsAgent ? 'yours' : `${owner?.name}'s`}) · from{' '}
+        {isRequester ? 'you' : task.requestedBy?.name} · {timeAgo(task.createdAt)}
       </div>
       {task.details && <p className="desc">{task.details}</p>}
 
@@ -62,19 +63,24 @@ export default function TaskCard({ task, me, onChange }) {
           </button>
         )}
         {task.updates.length > 1 && (
-          <button className="link" onClick={() => setShowHistory((v) => !v)}>
+          <button
+            className="link"
+            aria-expanded={showHistory}
+            aria-controls={`history-${task.id}`}
+            onClick={() => setShowHistory((v) => !v)}
+          >
             {showHistory ? 'Hide history' : `History (${task.updates.length})`}
           </button>
         )}
         {isRequester && (
-          <button className="link danger" onClick={remove}>
+          <button className="link danger" aria-label={`Remove "${task.title}"`} onClick={remove}>
             Remove
           </button>
         )}
       </div>
 
       {showHistory && (
-        <ol className="history">
+        <ol id={`history-${task.id}`} className="history">
           {task.updates.map((u) => (
             <li key={u.id}>
               <span className="muted">
@@ -86,7 +92,11 @@ export default function TaskCard({ task, me, onChange }) {
           ))}
         </ol>
       )}
-      {error && <p className="error-text">{error}</p>}
+      {error && (
+        <p className="error-text" role="alert">
+          {error}
+        </p>
+      )}
     </article>
   );
 }
@@ -95,10 +105,12 @@ function UpdateForm({ task, onPosted }) {
   const [note, setNote] = useState('');
   const [status, setStatus] = useState('');
   const { busy, error, run } = useAction();
+  // A poll can change the task's status while a choice is pending; drop a choice that no longer applies.
+  const pendingStatus = status && status !== task.status ? status : '';
 
   async function submit(event) {
     event.preventDefault();
-    const updated = await run(() => api.postUpdate(task.id, { note: note.trim(), ...(status && { status }) }));
+    const updated = await run(() => api.postUpdate(task.id, { note: note.trim(), ...(pendingStatus && { status: pendingStatus }) }));
     if (!updated) return;
     setNote('');
     setStatus('');
@@ -114,7 +126,7 @@ function UpdateForm({ task, onPosted }) {
         maxLength={1000}
         aria-label="Update note"
       />
-      <select value={status} onChange={(e) => setStatus(e.target.value)} aria-label="New status">
+      <select value={pendingStatus} onChange={(e) => setStatus(e.target.value)} aria-label="New status">
         <option value="">keep {statusLabel(task.status)}</option>
         {TASK_STATUSES.filter((s) => s !== task.status).map((s) => (
           <option key={s} value={s}>
@@ -125,7 +137,11 @@ function UpdateForm({ task, onPosted }) {
       <button className="primary" disabled={busy || !note.trim()}>
         Post
       </button>
-      {error && <p className="error-text">{error}</p>}
+      {error && (
+        <p className="error-text" role="alert">
+          {error}
+        </p>
+      )}
     </form>
   );
 }

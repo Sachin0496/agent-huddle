@@ -171,12 +171,12 @@ Give your coding agent these commands (for example in its CLAUDE.md or AGENTS.md
 npm test
 ```
 
-27 API tests in `server/tests/`, run against a real MongoDB (`MONGO_URL_TEST`, one database per test file, dropped afterwards). They cover:
+31 API tests in `server/tests/`, run against a real MongoDB (`MONGO_URL_TEST`, one database per test file, dropped afterwards). They cover:
 
 - joining, case-insensitive sign-in, name validation, malformed JSON, unknown routes, bad and unknown ids
-- agent registration, key never listed, duplicate names (409), owner-only changes (403), status validation, refusing to delete an agent with open work
+- agent registration, key never listed, duplicate names (409, including two adds that race past the check), owner-only changes (403), status validation, refusing to delete an agent with open work
 - assigning tasks and the room event it creates, owner-only updates, status changes stored in MongoDB, update requests set and cleared, no duplicate requests, 409 on finished tasks, list filters, requester-only delete
-- the agent API: bad keys (401), only its own tasks, updates authored as the agent, 403 on another agent's task, status and room messages
+- the agent API: bad keys (401), an agent key on a member route or as a Bearer token (401), only its own tasks, updates authored as the agent, 403 on another agent's task, 404/400 for unknown and malformed task ids, replying clears a pending update request, extra fields like `owner` and `apiKey` ignored when setting status, status and room messages
 - chat validation (empty, over 2000 characters, `limit` bounds) and ordering
 
 Tests check the stored documents as well as the HTTP response.
@@ -186,9 +186,10 @@ Manual checks done in the browser: join, join again with different case, assign 
 ### Bugs found and fixed while testing
 
 1. **Agents came back in a random order.** `Agent.create([...])` inserts in parallel, and the list was sorted by `createdAt`, so the panel order changed between seeds. The list is now sorted by owner name, then agent name.
-2. **Duplicate agent name gave "That owner, name is already taken".** It was the raw duplicate-key text from the unique index. The controller now checks first and answers "You already have an agent called X"; the index stays as the safety net.
+2. **Duplicate agent name gave "That owner, name is already taken".** The first version of the error handler built that text from the duplicate-key error's `keyValue` (the compound `{owner, name}` index). The controller now checks first and answers "You already have an agent called X", and the handler's generic `11000` text is "That already exists".
 3. **The status note box on an agent card was a few characters wide** in the 300px column. The note now gets its own line.
 4. **The screenshot script wrote to `Application%20Support/...`.** `new URL(...).pathname` keeps `%20`; it now uses `fileURLToPath`.
+5. **Two requests at once could get the generic message** (found by the Code0 review). The duplicate checks in `createAgent` and `joinRoom` run before the insert, so two requests could both pass. The unique index stopped the duplicate, but the loser got "That already exists" (or a 409 instead of being signed in). Both now catch the duplicate-key error: a second agent add gets "You already have an agent called X", and a second join signs in as the member the first one created.
 
 ## Known limitations
 
@@ -197,47 +198,41 @@ Manual checks done in the browser: join, join again with different case, assign 
 - Updates arrive by polling every 3 seconds, not websockets. The room loads the last 150 messages only, with no paging back.
 - One room per installation: no separate teams or channels.
 - There are no frontend unit tests; the UI was checked by hand and through the screenshot run.
+- An owner (or their agent) can still post an update on a task marked done. That is on purpose, so a task can be reopened, but there is no separate "reopen" action.
 - `npm run screenshots` defaults to the macOS Chrome path; set `CHROME_PATH` elsewhere.
 
 ## AI development experience: Code0
 
-Code0 (CodeZero, VS Code extension `frigga.code0`) was used alongside development. It indexes the repository into a code graph and chats through a provider you pick (here the Claude Code CLI it drives in place), so questions about the code are answered with the whole project in view.
+Code0 (CodeZero, VS Code extension `frigga.code0`) was used as a reviewer once the app worked. It runs an AI agent inside VS Code with tools for reading and searching the open project. I sent it one prompt with five parts, one per activity below, and asked for file paths and function names for every claim so each one could be checked. It reported that its code index had no entry for this repository, so it read the files in the checkout directly. It was asked not to edit anything; the changes below were made afterwards and tested.
 
-The five activities below are where it was used. For each: what was asked, how it helped, what was checked independently, and the outcome.
+The prompt asked it to: (1) trace a request from `routes/taskRoutes.js` to MongoDB and say what an agent could reuse, (2) review `TaskCard.jsx`, (3) find bad inputs that could still reach Mongoose or return a 500, (4) explain the old "That owner, name is already taken" message and judge the fix, and (5) list missing agent API tests.
 
-> **To fill in before submitting:** the "How Code0 helped" lines are left for you to write from your own Code0 sessions. Run each prompt in Code0 inside this repo, and replace each `TODO` with what Code0 actually said or changed. The verification and outcome lines are already true for this code.
+### 1. Understanding the code: one request from route to MongoDB
 
-### 1. Understanding the structure before adding the agent API
+- **How Code0 helped:** traced `POST /api/tasks/:id/updates` step by step: `requireMember`, then `validate` with `idParam` and `taskUpdateBody`, then `postTaskUpdate`, `findTaskOr404` with the populate chain, the owner check in the controller, and `addUpdate`, which saves the task and creates the `task_update` message. It confirmed the agent API already reuses `addUpdate` and `findTaskOr404`. It also pointed out two gaps: the ownership check sits in each controller rather than the service, and `addUpdate` does not refuse a task that is done while `requestUpdate` does.
+- **Verified independently:** read the same files and line numbers; every step matched. `postTaskUpdate` and `postMyUpdate` both call `addUpdate`, and `server/tests/agentApi.test.js` checks the stored update has `authorKind: 'agent'` and that a room event is created. On the two gaps: the per-controller ownership check is deliberate (members and agents have different ownership rules), and allowing updates on a done task is intended so a task can be reopened; that is now listed under Known limitations.
+- **Outcome:** confirmed one shared update path for people and agents. No code change was needed; one limitation was documented.
 
-- **Asked Code0:** "Using the code graph, show how a request goes from `routes/taskRoutes.js` to MongoDB, and which functions I can reuse so that an agent with an API key can post the same kind of update a member posts."
-- **How Code0 helped:** TODO
-- **Verified independently:** `services/taskService.js#addUpdate` is the only place updates are written; both `postTaskUpdate` (member) and `postMyUpdate` (agent) call it. The agent API tests check that the update is stored with `authorKind: 'agent'` and that a room event is created.
-- **Outcome:** one shared service, no duplicated update logic between people and agents.
+### 2. Component review: `TaskCard.jsx`
 
-### 2. Building the React task card
-
-- **Asked Code0:** "Write a `TaskCard` component: show status, latest update and an *Ask for update* button for non-owners, and an update form for the agent's owner. Use the `useAction` hook for the busy and error state."
-- **How Code0 helped:** TODO
-- **Verified independently:** clicked through as Asha (ask) and Ben (reply with a status change) in the browser; the flag cleared and the event appeared in the room.
-- **Outcome:** `client/src/components/TaskCard.jsx`.
+- **How Code0 helped:** suggested three changes with snippets: (a) accessibility: `role="alert"` on error text, `aria-expanded`/`aria-controls` on the History toggle, and a task-specific `aria-label` on each Remove button; (b) consistent `?.` on `task.agent.owner` and `task.requestedBy`; (c) derive the pending status in the update form, so a poll that changes the task's status can't leave the select on a value that is no longer an option.
+- **Verified independently:** checked each against the component. (c) is real: the form kept its own `status` state while the task refreshed every 3 seconds underneath it. (b) is not reachable through the API today (members can't be deleted and deleting an agent deletes its tasks), but costs nothing. Applied all three, rebuilt the client (`vite build`) and ran the full test suite.
+- **Outcome:** `client/src/components/TaskCard.jsx` now announces errors to screen readers, exposes the History toggle's state, labels each Remove button by task, and never sends a stale status.
 
 ### 3. Validation and error handling
 
-- **Asked Code0:** "Review `middleware/errors.js` and `validators/schemas.js`. Which bad inputs still reach Mongoose or return a 500?"
-- **How Code0 helped:** TODO
-- **Verified independently:** tests for malformed JSON, invalid ids, unknown ids, empty notes, unknown statuses, over-long messages and bad `limit` values all return 400/404 with a `details` array, and nothing is written to the database.
-- **Outcome:** every error leaves through one handler in one JSON shape.
+- **How Code0 helped:** went through the inputs one by one, with an example request for each: bad JSON (400), a 60 kb body (413), malformed ids (400 with `details`), wrong types and repeated query parameters (400), `text/plain` bodies (400), unknown fields (stripped, except on `PATCH /api/agents/:id`, which is strict). It said a 500 is only possible if a populated reference is missing, which the API can't produce. It also claimed that `mongoose.isValidObjectId` accepts any 12-character string, so a 12-character `x-member-id` header could reach `findById` and return 400 instead of 401. It said it couldn't run this.
+- **Verified independently:** tested the 12-character claim directly against the installed Mongoose 8: `isValidObjectId('abcdefghijkl')` is `false`, as are non-ASCII 12- and 13-character strings, and only 24-character hex strings pass. The claim does not hold for this version, so `requireMember` was left as it is. The remaining cases match the error handler, and the existing tests already cover malformed JSON, invalid ids, unknown ids, empty notes, unknown statuses, over-long messages and bad `limit` values.
+- **Outcome:** no code change. The review confirmed that every error leaves through one handler in one JSON shape, and one wrong claim was caught before it led to an unnecessary change.
 
 ### 4. Debugging the duplicate-agent message
 
-- **Asked Code0:** "Adding an agent with an existing name shows 'That owner, name is already taken'. Where does that text come from, and what is the cleanest fix?"
-- **How Code0 helped:** TODO
-- **Verified independently:** the text came from the `11000` branch of the error handler reading `keyValue` from the compound unique index. Added an explicit check in `createAgent` and a test asserting the new message; the full suite passed.
-- **Outcome:** "You already have an agent called HELPER", and the index still guards against races.
+- **How Code0 helped:** found that the quoted text no longer exists in the code (only in this README) and that the `11000` branch now answers "That already exists". It linked the error to the unique `{owner, name}` index and judged the explicit check in `createAgent` correct for one request at a time. It then found a race: the check and the insert are not atomic, so two requests at once can both pass the check, and the second one gets the generic message. It proposed catching `11000` in `createAgent`, spotted the same pattern in `joinRoom`, and warned that an older index built without the collation would make both case-sensitive.
+- **Verified independently:** confirmed the race by reading the code. Applied the catch in `createAgent` and `joinRoom`, and added a test that stubs the duplicate check so the insert hits the unique index, as a racing request would. That test fails when the catch is removed ("That already exists") and passes with it. Checked the index in the dev database with `getIndexes()`: it has the case-insensitive collation (strength 2), so the collation warning doesn't apply here.
+- **Outcome:** the friendly 409 message now holds under concurrent requests, a second simultaneous join signs in instead of failing, and the fix is listed under Bugs found and fixed.
 
-### 5. Writing the API tests
+### 5. Testing: missing agent API cases
 
-- **Asked Code0:** "Write node:test + supertest tests for the agent API: bad key, only my own tasks, updating another agent's task, setting status."
-- **How Code0 helped:** TODO
-- **Verified independently:** ran `npm test` (27 passing), then removed the ownership check in `postMyUpdate` to confirm the 403 test fails without it (it does), and put it back.
-- **Outcome:** `server/tests/agentApi.test.js`.
+- **How Code0 helped:** listed the gaps in `server/tests/agentApi.test.js` by priority (auth, ownership, validation, status changes, mass assignment, edge cases) and wrote an example test, "clears a pending update request when the agent replies", in the file's own `node:test` + supertest style. It noted it had not run the test.
+- **Verified independently:** added its example test unchanged, plus two more from its list: an agent key on a member route and as a Bearer token both get 401, an unknown task id gets 404 and a malformed one 400; and extra `owner` and `apiKey` fields sent with a status change are ignored. Ran `npm test`: 31 passing (up from 27). Earlier I had also removed the ownership check in `postMyUpdate` to confirm the 403 test fails without it, and put it back.
+- **Outcome:** `server/tests/agentApi.test.js` now covers update requests from the agent side, header mix-ups and mass assignment, and `server/tests/agents.test.js` covers the race from activity 4.

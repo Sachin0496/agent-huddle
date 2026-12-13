@@ -51,6 +51,56 @@ describe('agent API (x-agent-key)', () => {
     assert.equal(res.status, 403);
   });
 
+  // Suggested by Code0 when asked which agent API cases were missing.
+  it('clears a pending update request when the agent replies', async () => {
+    const asha = await join('Asha');
+    const ben = await join('Ben');
+    const agent = await makeAgent(asha, 'asha-claude');
+    const task = await assign(ben, agent);
+    await api().post(`/api/tasks/${task.id}/request-update`).set('x-member-id', ben.id);
+    assert.equal((await Task.findById(task.id)).updateRequested, true);
+
+    const reply = await api()
+      .post(`/api/agent/tasks/${task.id}/updates`)
+      .set('x-agent-key', agent.apiKey)
+      .send({ note: 'Still on it' });
+    assert.equal(reply.status, 201);
+    assert.equal(reply.body.updateRequested, false);
+    assert.equal((await Task.findById(task.id)).updateRequestedBy, undefined);
+  });
+
+  it('keeps agent keys and member ids apart, and checks task ids', async () => {
+    const asha = await join('Asha');
+    const agent = await makeAgent(asha, 'asha-claude');
+    const asMember = await api().post('/api/tasks').set('x-agent-key', agent.apiKey).send({ title: 'Sneaky', agentId: agent.id });
+    assert.equal(asMember.status, 401);
+    const bearer = await api().get('/api/agent/tasks').set('Authorization', `Bearer ${agent.apiKey}`);
+    assert.equal(bearer.status, 401);
+
+    const missing = await api()
+      .post('/api/agent/tasks/507f1f77bcf86cd799439011/updates')
+      .set('x-agent-key', agent.apiKey)
+      .send({ note: 'hi' });
+    assert.equal(missing.status, 404);
+    const malformed = await api().post('/api/agent/tasks/123/updates').set('x-agent-key', agent.apiKey).send({ note: 'hi' });
+    assert.equal(malformed.status, 400);
+  });
+
+  it('ignores extra fields when an agent sets its status', async () => {
+    const asha = await join('Asha');
+    const ben = await join('Ben');
+    const agent = await makeAgent(asha, 'asha-claude');
+    const res = await api()
+      .put('/api/agent/status')
+      .set('x-agent-key', agent.apiKey)
+      .send({ status: 'blocked', owner: ben.id, apiKey: 'ah_mine' });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.apiKey, undefined);
+    const saved = await Agent.findById(agent.id).select('+apiKey');
+    assert.equal(String(saved.owner), asha.id);
+    assert.equal(saved.apiKey, agent.apiKey);
+  });
+
   it('sets its own status and posts to the room', async () => {
     const asha = await join('Asha');
     const agent = await makeAgent(asha, 'asha-claude');

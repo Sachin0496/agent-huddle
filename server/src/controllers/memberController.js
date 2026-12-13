@@ -18,6 +18,12 @@ export async function joinRoom(req, res) {
   const { name } = req.valid.body;
   const existing = await Member.findOne({ name }).collation(caseInsensitive);
   if (existing) return res.status(200).json(existing);
-  const member = await Member.create({ name });
-  res.status(201).json(member);
+  try {
+    const member = await Member.create({ name });
+    res.status(201).json(member);
+  } catch (err) {
+    // Someone else joined with the same name between the lookup and the insert.
+    if (err.code !== 11000) throw err;
+    res.status(200).json(await Member.findOne({ name }).collation(caseInsensitive));
+  }
 }

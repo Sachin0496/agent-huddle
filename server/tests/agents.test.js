@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { after, before, beforeEach, describe, it } from 'node:test';
+import { after, before, beforeEach, describe, it, mock } from 'node:test';
 import { Agent, Task } from '../src/models/index.js';
 import { api, assign, clearDb, closeTestDb, connectTestDb, join, makeAgent } from './helpers.js';
 
@@ -38,6 +38,21 @@ describe('agents', () => {
     assert.equal(dup.body.error.message, 'You already have an agent called HELPER');
     await makeAgent(ben, 'helper');
     assert.equal(await Agent.countDocuments(), 2);
+  });
+
+  it('gives the friendly message when two adds race past the check', async () => {
+    const asha = await join('Asha');
+    await makeAgent(asha, 'helper');
+    // Pretend the duplicate check missed, as it can when two requests arrive together.
+    const exists = mock.method(Agent, 'exists', () => ({ collation: async () => null }));
+    try {
+      const dup = await api().post('/api/agents').set('x-member-id', asha.id).send({ name: 'Helper' });
+      assert.equal(dup.status, 409);
+      assert.equal(dup.body.error.message, 'You already have an agent called Helper');
+    } finally {
+      exists.mock.restore();
+    }
+    assert.equal(await Agent.countDocuments(), 1);
   });
 
   it('lets only the owner change status, see the key or delete', async () => {

@@ -32,7 +32,14 @@ export async function createAgent(req, res) {
   const { name, description } = req.valid.body;
   const taken = await Agent.exists({ owner: req.member._id, name }).collation(caseInsensitive);
   if (taken) throw ApiError.conflict(`You already have an agent called ${name}`);
-  const agent = await Agent.create({ name, description, owner: req.member._id });
+  let agent;
+  try {
+    agent = await Agent.create({ name, description, owner: req.member._id });
+  } catch (err) {
+    // Two requests can both pass the check above; the unique index stops the second one.
+    if (err.code === 11000) throw ApiError.conflict(`You already have an agent called ${name}`);
+    throw err;
+  }
   await agent.populate(agentPopulate);
   // The key is shown once here; the owner can fetch it again from /agents/:id/key.
   const apiKey = (await Agent.findById(agent._id).select('+apiKey')).apiKey;

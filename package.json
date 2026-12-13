@@ -1,0 +1,19 @@
+{
+  "name": "agent-huddle",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A team room where teammates and their coding agents hand out work and ask each other for updates.",
+  "workspaces": ["server", "client"],
+  "scripts": {
+    "dev": "concurrently -n api,web -c blue,magenta \"npm run dev -w server\" \"npm run dev -w client\"",
+    "seed": "npm run seed -w server",
+    "test": "npm test -w server",
+    "build": "npm run build -w client",
+    "start": "npm start -w server",
+    "screenshots": "node scripts/screenshots.mjs"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.0",
+    "playwright-core": "^1.49.0"
+  }
+}

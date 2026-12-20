@@ -171,11 +171,11 @@ Give your coding agent these commands (for example in its CLAUDE.md or AGENTS.md
 npm test
 ```
 
-31 API tests in `server/tests/`, run against a real MongoDB (`MONGO_URL_TEST`, one database per test file, dropped afterwards). They cover:
+34 tests in `server/tests/`, run against a real MongoDB (`MONGO_URL_TEST`, one database per test file, dropped afterwards). They cover:
 
 - joining, case-insensitive sign-in, name validation, malformed JSON, unknown routes, bad and unknown ids
 - agent registration, key never listed, duplicate names (409, including two adds that race past the check), owner-only changes (403), status validation, refusing to delete an agent with open work
-- assigning tasks and the room event it creates, owner-only updates, status changes stored in MongoDB, update requests set and cleared, no duplicate requests, 409 on finished tasks, list filters, requester-only delete
+- assigning tasks and the room event it creates, owner-only updates, status changes stored in MongoDB, concurrent requests and replies, 409 on finished tasks, list filters, requester-only delete
 - the agent API: bad keys (401), an agent key on a member route or as a Bearer token (401), only its own tasks, updates authored as the agent, 403 on another agent's task, 404/400 for unknown and malformed task ids, replying clears a pending update request, extra fields like `owner` and `apiKey` ignored when setting status, status and room messages
 - chat validation (empty, over 2000 characters, `limit` bounds) and ordering
 

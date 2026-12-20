@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, describe, it } from 'node:test';
 import { Message, Task } from '../src/models/index.js';
+import { addUpdate, findTaskOr404 } from '../src/services/taskService.js';
 import { api, assign, clearDb, closeTestDb, connectTestDb, join, makeAgent } from './helpers.js';
 
 before(() => connectTestDb('tasks'));
@@ -86,12 +87,62 @@ describe('updates', () => {
     assert.equal(await Message.countDocuments({ kind: 'update_request' }), 1);
   });
 
+  it('keeps one requester and one room event when teammates ask concurrently', async () => {
+    const { asha, ben, benCodex } = await team();
+    const task = await assign(asha, benCodex);
+    const ask = (member) => api().post(`/api/tasks/${task.id}/request-update`).set('x-member-id', member.id);
+    const replies = await Promise.all([ask(asha), ask(ben)]);
+
+    const events = await Message.find({ task: task.id, kind: 'update_request' });
+    assert.equal(events.length, 1);
+    const requester = String(events[0].authorId);
+    assert.equal(String((await Task.findById(task.id)).updateRequestedBy), requester);
+    for (const res of replies) {
+      assert.equal(res.status, 200);
+      assert.equal(res.body.updateRequested, true);
+      assert.equal(res.body.updateRequestedBy.id, requester);
+    }
+  });
+
+  it('clears a request made between loading the task and saving the reply', async () => {
+    const { asha, ben, benCodex } = await team();
+    const task = await assign(asha, benCodex);
+    // Hold the snapshot used for the owner check while a teammate asks for an update.
+    const snapshot = await findTaskOr404(task.id);
+    await api().post(`/api/tasks/${task.id}/request-update`).set('x-member-id', asha.id).expect(200);
+    const author = { kind: 'member', id: ben.id, name: ben.name };
+    await addUpdate(snapshot, author, { note: 'Shipped', status: 'done' });
+
+    const stored = await Task.findById(task.id);
+    assert.equal(stored.status, 'done');
+    assert.equal(stored.updateRequested, false);
+    assert.equal(stored.updateRequestedBy, undefined);
+    assert.equal(stored.updates[0].note, 'Shipped');
+    assert.ok(stored.updates[0].createdAt instanceof Date);
+  });
+
   it('refuses an update request on a finished task', async () => {
     const { asha, ben, benCodex } = await team();
     const task = await assign(asha, benCodex);
     await api().post(`/api/tasks/${task.id}/updates`).set('x-member-id', ben.id).send({ note: 'shipped', status: 'done' });
     const res = await api().post(`/api/tasks/${task.id}/request-update`).set('x-member-id', asha.id);
     assert.equal(res.status, 409);
+  });
+
+  it('returns the current status and both updates when a note follows a concurrent status change', async () => {
+    const { asha, ben, benCodex } = await team();
+    const task = await assign(asha, benCodex);
+    const snapshot = await findTaskOr404(task.id);
+    await api()
+      .post(`/api/agent/tasks/${task.id}/updates`)
+      .set('x-agent-key', benCodex.apiKey)
+      .send({ note: 'Tests running', status: 'in_progress' })
+      .expect(201);
+
+    const author = { kind: 'member', id: ben.id, name: ben.name };
+    const reply = await addUpdate(snapshot, author, { note: 'Watching the build' });
+    assert.equal(reply.status, 'in_progress');
+    assert.deepEqual(reply.updates.map((u) => u.note), ['Tests running', 'Watching the build']);
   });
 
   it('rejects empty notes and unknown statuses', async () => {

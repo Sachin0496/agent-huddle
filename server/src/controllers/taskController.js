@@ -37,8 +37,7 @@ export async function postTaskUpdate(req, res) {
 }
 
 export async function askForUpdate(req, res) {
-  const task = await findTaskOr404(req.valid.params.id);
-  res.json(await requestUpdate(task, req.member));
+  res.json(await requestUpdate(req.valid.params.id, req.member));
 }
 
 export async function deleteTask(req, res) {

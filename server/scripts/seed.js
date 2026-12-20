@@ -3,7 +3,6 @@ import { config } from '../src/config/env.js';
 import { connectDb, disconnectDb } from '../src/config/db.js';
 import { Agent, Member, Message, Task } from '../src/models/index.js';
 import { addUpdate, assignTask, requestUpdate } from '../src/services/taskService.js';
-import { taskPopulate } from '../src/services/populate.js';
 
 await connectDb(config.mongoUrl);
 await Promise.all([Member, Agent, Task, Message].map((m) => m.deleteMany({})));
@@ -32,7 +31,7 @@ const t3 = await assignTask({ member: chen, title: 'Make the API test suite run 
 await addUpdate(t3, { kind: 'agent', id: benTests._id, name: benTests.name }, { note: 'Needs a Mongo service container; waiting on Chen for the staging DB URL.', status: 'blocked' });
 
 const t4 = await assignTask({ member: ben, title: 'Write a deploy script for the preview environment', agentId: chenOps._id });
-await requestUpdate(await Task.findById(t4._id).populate(taskPopulate), ben);
+await requestUpdate(t4._id, ben);
 
 const key = (await Agent.findById(ashaClaude._id).select('+apiKey')).apiKey;
 console.log('Seeded 3 teammates, 4 agents, 4 tasks.');
